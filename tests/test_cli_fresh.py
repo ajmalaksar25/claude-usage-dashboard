@@ -98,6 +98,7 @@ class FreshTest(CliBase):
 
         def stop_on_second(conn, jf, *a, **k):
             if done:
+                self.addCleanup(conn.close)  # a real interrupt ends the process; Windows needs it closed here
                 raise KeyboardInterrupt
             done.append(jf)
             return real(conn, jf, *a, **k)
