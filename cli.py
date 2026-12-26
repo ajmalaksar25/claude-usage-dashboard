@@ -359,7 +359,7 @@ def _stdin_json() -> dict:
         return {}
 
 
-def _today_cost(path: Path) -> float | None:
+def _today_cost(path: Path, update: bool) -> float | None:
     """Today's cost from the index, or None without a complete index to add the new data to."""
     try:
         import indexer
@@ -374,7 +374,8 @@ def _today_cost(path: Path) -> float | None:
         if "last_index_at" not in meta or meta.get("backfill_version") != indexer.SCHEMA_VERSION:
             return None
         try:  # cached prices only: no network, and no waiting for another refresh
-            indexer.reindex(path, verbose=False, wait=0, quick=True)
+            if update:
+                indexer.reindex(path, verbose=False, wait=0, quick=True)
         except sqlite3.OperationalError as e:
             if "locked" not in str(e):
                 raise
@@ -408,7 +409,7 @@ def cmd_statusline(args) -> int:
     """One line, each part only if its data is there. Never fails: Claude Code would show nothing."""
     data = _stdin_json()
     cost, limits = (v if isinstance(v, dict) else {} for v in (data.get("cost"), data.get("rate_limits")))
-    today = _today_cost(db_path(args.db))
+    today = _today_cost(db_path(args.db), update=not args.db)
     session = _number(cost.get("total_cost_usd"))
     parts = [f"today {fmt_money(today)}" if today is not None else None,
              f"session {fmt_money(session)}" if session is not None else None,
@@ -497,7 +498,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")  # a file of data, not console text
 
     path = db_path(args.db)
-    refresh_for_report(path)
+    if not args.db:  # a database named by hand may be a backup: read it as it is
+        refresh_for_report(path)
     conn = connect(path)
     try:
         return {"summary": cmd_summary, "projects": cmd_projects, "models": cmd_models,

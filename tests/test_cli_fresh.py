@@ -33,7 +33,8 @@ class CliBase(unittest.TestCase):
         self.projects.mkdir()
         acct = [{"name": "personal", "root": self.projects, "priority": 1}]
         for p in (mock.patch.object(indexer, "discover_accounts", return_value=acct),
-                  mock.patch.object(indexer.pricing, "sync", return_value={})):
+                  mock.patch.object(indexer.pricing, "sync", return_value={}),
+                  mock.patch.dict(os.environ, {"CLAUDE_USAGE_DB": str(self.db)})):
             p.start()
             self.addCleanup(p.stop)
         reset_pricing()
@@ -44,7 +45,7 @@ class CliBase(unittest.TestCase):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["--db", str(self.db), *argv])
+            code = cli.main([*argv])
         return code, out.getvalue(), err.getvalue()
 
 
@@ -55,6 +56,16 @@ class FreshTest(CliBase):
         self.assertEqual(code, 0)
         self.assertIn("Messages          1\n", out)
         self.add("b", asst("2026-10-01T11:00:00.000Z", "s2", "m2", inp=M))
+        self.assertIn("Messages          2\n", self.run_cli("summary")[1])
+
+    def test_a_database_named_by_hand_is_only_read(self):
+        """A backup must not gain today's transcripts because someone looked at it."""
+        self.add("a", asst("2026-10-01T10:00:00.000Z", "s1", "m1", inp=M))
+        self.run_cli("summary")
+        self.add("b", asst("2026-10-01T11:00:00.000Z", "s2", "m2", inp=M))
+        for report in ("summary", "statusline"):
+            self.run_cli("--db", str(self.db), report)
+        self.assertIn("Messages          1\n", self.run_cli("--db", str(self.db), "summary")[1])
         self.assertIn("Messages          2\n", self.run_cli("summary")[1])
 
     def test_unchanged_files_are_not_read_again(self):
@@ -153,7 +164,7 @@ class MachineOutputTest(CliBase):
     def test_csv_is_utf8_on_a_cp1252_console(self):
         raw = io.BytesIO()
         with mock.patch.object(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", newline="\n")):
-            cli.main(["--db", str(self.db), "projects", "--csv"])
+            cli.main(["projects", "--csv"])
             sys.stdout.flush()
             self.assertIn("\u65e5\u672c, inc", raw.getvalue().decode("utf-8"))
 
@@ -169,8 +180,9 @@ class ConcurrentTest(unittest.TestCase):
             # fresh cached prices: nothing is fetched
             (d / "pricing.json").write_text(json.dumps(
                 {"fetched_at": datetime.now(timezone.utc).isoformat(), "prices": {}}))
-            env = {**os.environ, "HOME": tmp, "USERPROFILE": tmp, "CODEX_HOME": "", "PI_CODING_AGENT_DIR": ""}
-            cmd = [sys.executable, str(ROOT / "cli.py"), "--db", str(d / "usage.db"), "summary"]
+            env = {**os.environ, "HOME": tmp, "USERPROFILE": tmp, "CODEX_HOME": "", "PI_CODING_AGENT_DIR": "",
+                   "CLAUDE_USAGE_DB": str(d / "usage.db")}
+            cmd = [sys.executable, str(ROOT / "cli.py"), "summary"]
             runs = [subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
             for p in runs:
                 out, err = p.communicate(timeout=120)

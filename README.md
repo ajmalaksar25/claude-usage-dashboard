@@ -57,9 +57,9 @@ python cli.py refresh --all        # index tool calls too
 python cli.py dash --all           # launch the web dashboard
 ```
 
-Every report first indexes what is new since the last run (unchanged files are not read again), so the numbers are current without a `refresh`. Two runs at once take turns. Tool calls stay current too once you have run `refresh --all`.
+Every report first indexes what is new since the last run (unchanged files are not read again), so the numbers are current without a `refresh`. Two runs at once take turns. Tool calls stay current too once you have run `refresh --all`. A database named with `--db`, such as a backup, is only read; use `refresh --db` to update one.
 
-Filters work everywhere: `-w <window> -a <account> -p <project>`.
+Filters work everywhere: `-w <window> -a <account> -p <project>`. To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
 
 Every report (`summary`, `projects`, `models`, `accounts`, `tools`, `calls`) also takes `--json` or `--csv`. Data goes to stdout and messages to stderr. JSON is one object for `summary` and an array of rows for the others; costs are in US dollars; CSV is UTF-8 with a header row.
 
@@ -73,7 +73,7 @@ $ claude-usage models --json
     "cost_usd": 600.0
   }
 ]
-``` To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
+```
 
 ## Claude Code status line
 

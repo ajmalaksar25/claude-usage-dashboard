@@ -38,7 +38,7 @@ class StatuslineTest(CliBase):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["--db", str(self.db), "statusline"])
+            code = cli.main(["statusline"])
         self.assertEqual((code, err.getvalue()), (0, ""))
         return out.getvalue()
 
@@ -94,12 +94,14 @@ class StatuslineTest(CliBase):
     def test_no_index_yet(self):
         """The first index can take a while: the status line does not do it, and shows no made-up $0."""
         self.db = self.d / "new.db"
+        os.environ["CLAUDE_USAGE_DB"] = str(self.db)  # put back by the patch in setUp
         with mock.patch.object(indexer, "_process_file", side_effect=AssertionError("indexed")):
             self.assertEqual(self.line({"cost": {"total_cost_usd": 1}}), "session $1.00\n")
         self.assertFalse(self.db.exists())
 
     def test_broken_database(self):
         self.db = self.d / "bad.db"
+        os.environ["CLAUDE_USAGE_DB"] = str(self.db)  # put back by the patch in setUp
         self.db.write_bytes(b"not a database" * 100)
         self.assertEqual(self.line({"cost": {"total_cost_usd": 1}}), "session $1.00\n")
 
@@ -114,7 +116,7 @@ class StatuslineTest(CliBase):
         tty = mock.Mock(**{"isatty.return_value": True, "buffer.read.side_effect": AssertionError("read")})
         out = io.StringIO()
         with mock.patch.object(sys, "stdin", tty), contextlib.redirect_stdout(out):
-            self.assertEqual(cli.main(["--db", str(self.db), "statusline"]), 0)
+            self.assertEqual(cli.main(["statusline"]), 0)
         self.assertEqual(out.getvalue(), "today $2.00\n")
 
 
