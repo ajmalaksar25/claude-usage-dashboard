@@ -1,5 +1,6 @@
 """Pricing tests: stdlib only, fake fetcher, temp DB. Never touches the network or usage.db."""
 import json
+import contextlib
 import sqlite3
 import sys
 import tempfile
@@ -43,9 +44,8 @@ class PricingTest(unittest.TestCase):
         self.assertEqual(pricing.rate_for("claude-opus-9")[1], pricing.fallback_target("opus"))
 
     def test_sync_detects_change_and_reprices(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, contextlib.closing(sqlite3.connect(Path(d) / "usage.db")) as conn:
             db = Path(d) / "usage.db"
-            conn = sqlite3.connect(db)
             conn.execute("CREATE TABLE messages " + MSG_COLS)
             conn.execute("INSERT INTO messages VALUES ('a','2026-10-01T00:00:00Z','claude-sonnet-5',NULL,1000000,0,0,0,0,999.0,"
                          "'standard',NULL,0,0,0,0)")
@@ -181,9 +181,8 @@ class DocParseTest(unittest.TestCase):
     def test_new_model_priced_without_code_change(self):
         md = self.md.replace("| Claude Opus 5.5 ", "| Claude Opus 6 | $6 / MTok | $7.50 / MTok | $12 / MTok | $0.60 / MTok | $30 / MTok |\n| Claude Opus 5.5 ", 1)
         md = md.replace("| Claude Opus 5.5                 | $8 / MTok", "| Claude Opus 6                   | $12 / MTok | $60 / MTok |\n| Claude Opus 5.5                 | $8 / MTok", 1)
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, contextlib.closing(sqlite3.connect(Path(d) / "usage.db")) as conn:
             db = Path(d) / "usage.db"
-            conn = sqlite3.connect(db)
             conn.execute("CREATE TABLE messages " + MSG_COLS)
             conn.execute("INSERT INTO messages VALUES ('a','2026-10-07T00:00:00Z','claude-opus-6',NULL,1000000,0,0,0,0,0,'fast',NULL,0,0,0,0)")
             self._sync(self.md, db, conn)  # page without Opus 6: estimated via the newest Opus
@@ -335,9 +334,8 @@ class GatewayPricingTest(unittest.TestCase):
         self.assertNotIn("claude-x", ext)
 
     def test_sync_with_ext_table_reprices_unpriced_rows(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, contextlib.closing(sqlite3.connect(Path(d) / "usage.db")) as conn:
             db = Path(d) / "usage.db"
-            conn = sqlite3.connect(db)
             conn.execute("CREATE TABLE messages " + MSG_COLS)
             conn.execute("INSERT INTO messages VALUES ('a','2026-10-01T00:00:00Z','gemini-9-pro',NULL,1000000,0,0,0,0,"
                          "0.0,'standard',NULL,0,0,0,0)")

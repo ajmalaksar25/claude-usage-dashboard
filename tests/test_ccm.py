@@ -200,8 +200,9 @@ class ShellTests(Base):
     def test_alias_block(self):
         with mock.patch.dict(os.environ, {"SHELL": "/bin/zsh"}):
             b = ccm.alias_block("work")
-        self.assertEqual(b["primary"]["shell"], "zsh")
-        self.assertEqual(set(b["other"]), {"bash", "fish", "powershell"})
+        native = "powershell" if os.name == "nt" else "zsh"  # Windows ignores $SHELL by design
+        self.assertEqual(b["primary"]["shell"], native)
+        self.assertEqual(set(b["other"]), {"zsh", "bash", "fish", "powershell"} - {native})
         self.assertFalse(b["installed"])
         b = ccm.alias_block("work", "fish")
         self.assertEqual(b["primary"]["shell"], "fish")

@@ -111,6 +111,9 @@ def _system_tz() -> tzinfo:
             cands.append(link.split("zoneinfo/", 1)[1])
     except OSError:
         pass
+    if os.name == "nt":
+        import tzlocal
+        cands.append(tzlocal.get_localzone_name())
     for c in cands:
         try:
             return _zone(c)
