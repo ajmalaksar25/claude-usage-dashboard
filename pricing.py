@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sqlite3
 import urllib.request
@@ -564,9 +565,15 @@ def sync(db_path: Path, conn: sqlite3.Connection | None = None, force: bool = Fa
                                 if before_ext.get(k) != _ext_table().get(k)})
             geo_changed = before_geo != {"mult": GEO_MULT, "min": list(GEO_MIN), **_geo}
             _meta.update(fetched_at=datetime.now(timezone.utc).isoformat(), source=DOC_URL + " + " + LIVE_URL)
-            cache.write_text(json.dumps({**_meta, "prices": _live, "sources": _src, "fast": _fast,
-                                         "fast_sources": _fast_src, "geo": _geo, "ext_prices": _ext},
-                                        indent=1, sort_keys=True), encoding="utf-8")
+            tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+            try:  # swapped in whole, so another process never loads half a file
+                tmp.write_text(json.dumps({**_meta, "prices": _live, "sources": _src, "fast": _fast,
+                                           "fast_sources": _fast_src, "geo": _geo, "ext_prices": _ext},
+                                          indent=1, sort_keys=True), encoding="utf-8")
+                os.replace(tmp, cache)
+            except OSError as e:  # the fetched rates still apply to this run
+                tmp.unlink(missing_ok=True)
+                log(f"[pricing] could not save the price cache ({e})")
             if changed:
                 shown = changed if len(changed) <= 12 else changed[:12] + [f"... +{len(changed) - 12} more"]
                 log(f"[pricing] rates changed for: {', '.join(shown)}")

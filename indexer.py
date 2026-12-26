@@ -42,6 +42,7 @@ import shlex
 import sqlite3
 import sys
 import zlib
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1424,6 +1425,23 @@ def _iter_jsonl(root: Path):
                 yield Path(dirpath) / fn
 
 
+LOCK_WAIT_S = 600.0  # long enough for another process's first full index
+
+
+@contextmanager
+def refresh_lock(db_path: Path, wait: float | None = None):
+    """One refresh at a time across processes (CLI, dashboard, watcher); the OS frees it if one dies.
+
+    Raises sqlite3.OperationalError if another process still holds it after `wait` seconds."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = sqlite3.connect(f"{db_path}.lock", timeout=LOCK_WAIT_S if wait is None else wait, isolation_level=None)
+    try:
+        lock.execute("BEGIN EXCLUSIVE")
+        yield
+    finally:
+        lock.close()
+
+
 def reindex(
     db_path: Path,
     root: Path | None = None,
@@ -1431,7 +1449,16 @@ def reindex(
     extras: bool = False,
     verbose: bool = True,
     accounts: list[dict] | None = None,
+    wait: float | None = None,
+    fetch_prices: bool = True,
 ) -> dict:
+    """reindex under refresh_lock: see _reindex."""
+    with refresh_lock(db_path, wait):
+        return _reindex(db_path, root, force, extras, verbose, accounts, fetch_prices)
+
+
+def _reindex(db_path: Path, root: Path | None, force: bool, extras: bool, verbose: bool,
+             accounts: list[dict] | None, fetch_prices: bool) -> dict:
     """Walk each account root, ingest changed/new .jsonl files. Returns summary.
 
     Explicit `root` pins a single 'default' account (old behaviour); otherwise
@@ -1443,15 +1470,21 @@ def reindex(
         )
     conn = open_db(db_path, extras=extras)
     # daily live-rate check; reprices existing rows if a rate moved (see pricing.py)
-    pricing.sync(db_path, conn, force=force, log=print if verbose else (lambda *_: None))
+    if fetch_prices:
+        pricing.sync(db_path, conn, force=force, log=print if verbose else (lambda *_: None))
+    else:
+        pricing.load(pricing.cache_path_for(db_path))
     cur = conn.cursor()
     # One-time backfill per schema version (v4 modifiers, v5 attribution columns + side tables):
     # re-parse every transcript still on disk (upserts keyed on msg_id/uuid, so no duplicates).
-    # Rows whose file is gone keep the column defaults. The flag is set only after a clean pass,
-    # so a failed pass retries next time.
+    # Rows whose file is gone keep the column defaults. A file that fails, or that an interrupted pass
+    # never reached, has no `files` row, so the next run picks up just those.
     backfill = (cur.execute("SELECT v FROM meta WHERE k='backfill_version'").fetchone() or [None])[0] != SCHEMA_VERSION
     if backfill:
         cur.execute("DELETE FROM files")
+        cur.execute("DELETE FROM meta WHERE k='usage_estimate'")  # re-estimate after the pass
+        cur.execute("INSERT INTO meta(k,v) VALUES('backfill_version',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                    (SCHEMA_VERSION,))
         conn.commit()
     errors = 0
     cur.execute("SELECT path, size, mtime_ns FROM files")
@@ -1522,7 +1555,7 @@ def reindex(
 
     # estimates are re-derived only when an account that has usage-less messages got new data (reprice
     # keeps est_cost_usd current on a rate change); ~0.5s per 10K messages of such an account
-    if backfill or cur.execute("SELECT 1 FROM meta WHERE k='usage_estimate'").fetchone() is None or (
+    if cur.execute("SELECT 1 FROM meta WHERE k='usage_estimate'").fetchone() is None or (
             touched_accounts and cur.execute(
                 f"SELECT 1 FROM messages WHERE account IN ({','.join('?' * len(touched_accounts))})"
                 " AND usage_reported=0 LIMIT 1", sorted(touched_accounts)).fetchone()):
@@ -1532,9 +1565,6 @@ def reindex(
             errors += 1
             if verbose:
                 print(f"[indexer] usage estimate failed: {e}", file=sys.stderr)
-    if backfill and not errors:
-        cur.execute("INSERT INTO meta(k,v) VALUES('backfill_version',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-                    (SCHEMA_VERSION,))
     cur.execute(
         "INSERT INTO meta(k,v) VALUES('last_index_at', ?) "
         "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
@@ -1557,6 +1587,7 @@ def reindex(
     summary = {
         "files_total": files_total,
         "files_changed": files_touched,
+        "errors": errors,
         "rows_inserted": msgs_inserted,
         "extras_inserted": extras_inserted,
         "rows_total": total_rows,

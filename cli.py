@@ -1,8 +1,8 @@
 """claude-usage: the dashboard's numbers, in your terminal.
 
 Same SQLite database, same filters (window / account / project), no browser
-and no server. Reads usage.db produced by the indexer; `refresh` re-indexes
-your ~/.claude*/projects logs first.
+and no server. Every report first indexes what is new in your ~/.claude*/projects
+logs (unchanged files are not read again).
 
     claude-usage                      headline numbers (all time)
     claude-usage summary -w 1m        headline numbers, last month
@@ -48,9 +48,27 @@ def db_path(cli_arg: str | None) -> Path:
     return Path.home() / ".claude-usage" / "usage.db"
 
 
+def refresh_for_report(path: Path) -> None:
+    """Index what is new before a report. Problems go to stderr; the report still runs."""
+    try:
+        from indexer import reindex
+        extras = False
+        if path.exists():
+            conn = sqlite3.connect(str(path))
+            try:  # keep tool calls fresh once someone has indexed them
+                extras = has_extras(conn)
+            finally:
+                conn.close()
+        errors = reindex(path, extras=extras, verbose=False)["errors"]
+        if errors:
+            print(f"warning: {errors} file(s) could not be indexed - see `claude-usage refresh`", file=sys.stderr)
+    except Exception as e:
+        print(f"warning: could not refresh, numbers may be behind ({e})", file=sys.stderr)
+
+
 def connect(path: Path) -> sqlite3.Connection:
     if not path.exists():
-        sys.exit(f"no database at {path} - run `claude-usage refresh` first")
+        sys.exit(f"no database at {path} - run `claude-usage refresh` to see why")
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     return conn
@@ -309,7 +327,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd is None:  # bare `claude-usage` -> summary with defaults
         args.window, args.account, args.project = "all", "", ""
 
-    conn = connect(db_path(args.db))
+    path = db_path(args.db)
+    refresh_for_report(path)
+    conn = connect(path)
     try:
         return {"summary": cmd_summary, "projects": cmd_projects, "models": cmd_models,
                 "accounts": cmd_accounts, "tools": cmd_tools, "calls": cmd_calls}[cmd](conn, args)

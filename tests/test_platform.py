@@ -82,7 +82,9 @@ class InstallTest(TempDirTest):
                     [asst("2026-10-01T10:00:00.000Z", "s1", "a", inp=M, cwd="/work/\u65e5\u672c")])
         index(self.db, self.acct)
         out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
-        with mock.patch.object(sys, "stdout", out):
+        with mock.patch.object(sys, "stdout", out), \
+                mock.patch.object(indexer, "discover_accounts", return_value=self.acct), \
+                mock.patch.object(indexer.pricing, "sync", return_value={}):
             self.assertEqual(cli.main(["--db", str(self.db), "projects"]), 0)
 
     def test_cli_today_uses_the_configured_time_zone(self):

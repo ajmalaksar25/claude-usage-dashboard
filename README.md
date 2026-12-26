@@ -53,9 +53,11 @@ python cli.py summary -w 1w        # this week
 python cli.py projects -w 1m -n 10 # top projects, last month
 python cli.py models               # tokens + cost per model
 python cli.py accounts             # per-account rollup
-python cli.py refresh --all        # re-index, incl. tool calls
+python cli.py refresh --all        # index tool calls too
 python cli.py dash --all           # launch the web dashboard
 ```
+
+Every report first indexes what is new since the last run (unchanged files are not read again), so the numbers are current without a `refresh`. Two runs at once take turns. Tool calls stay current too once you have run `refresh --all`.
 
 Filters work everywhere: `-w <window> -a <account> -p <project>`. To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
 
