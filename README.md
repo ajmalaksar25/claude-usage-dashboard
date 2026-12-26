@@ -75,6 +75,33 @@ $ claude-usage models --json
 ]
 ``` To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
 
+## Claude Code status line
+
+`claude-usage statusline` prints one line for [Claude Code's status line](https://code.claude.com/docs/en/statusline):
+
+```
+today $12.40 | session $1.85 | 5h 24% (resets 18:30) | week 41% (resets Tue 09:00)
+```
+
+With the package installed (see above), add this to `~/.claude/settings.json`; from a checkout, use `python /path/to/claude-usage-dashboard/cli.py statusline` as the command.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "claude-usage statusline"
+  }
+}
+```
+
+Run `claude-usage summary` once first to build the index.
+
+- **today**: all accounts and tools since midnight in your time zone, from the index, at API list prices. The status line adds new transcript data itself, using the cached prices; it never goes to the network. Any report refreshes the prices.
+- **session**: `cost.total_cost_usd` as Claude Code reports it, so it can differ a little from the dashboard's figure for that session.
+- **5h** and **week**: `rate_limits` from Claude Code, which sends them only to Claude.ai subscribers (or behind a gateway that sets a limit), after the session's first response.
+
+A part with no data is left out. Right after an upgrade changes the database, **today** is hidden until any report has run.
+
 ## Multiple accounts
 
 Claude Code reads its config from `CLAUDE_CONFIG_DIR`, so separate accounts are separate directories (`~/.claude-work`, `~/.claude-personal`, …). Each `~/.claude*/projects` directory becomes an account automatically; list unusual locations in `accounts.json` (`[{"name": "work", "root": "~/.claude-work/projects"}]`).

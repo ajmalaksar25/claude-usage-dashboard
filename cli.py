@@ -12,6 +12,7 @@ logs (unchanged files are not read again).
     claude-usage tools                tool usage        (needs: refresh --all)
     claude-usage calls -n 20          latest tool calls (needs: refresh --all)
     claude-usage refresh --all        re-index logs incl. tool calls
+    claude-usage statusline           one line for Claude Code's status line
     claude-usage dash                 launch the web dashboard (auto-refreshing)
 
 Every report takes --json or --csv for scripts.
@@ -24,15 +25,65 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone, tzinfo
+from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 WINDOWS = {"today": 0, "1w": 7, "15d": 15, "1m": 30, "3m": 90, "6m": 180, "1y": 365}
 
 TOKEN_SUM = "input_tokens+output_tokens+cache_5m_write+cache_1h_write+cache_read"
+
+
+# ---------- time zone ----------
+
+@lru_cache(maxsize=32)
+def _zone(name: str) -> tzinfo:
+    return ZoneInfo(name.lstrip(":"))
+
+
+@lru_cache(maxsize=1)
+def _system_tz() -> tzinfo:
+    cands = [os.environ["TZ"]] if os.environ.get("TZ") else []
+    try:
+        link = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in link:
+            cands.append(link.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    if os.name == "nt":
+        import tzlocal
+        cands.append(tzlocal.get_localzone_name())
+    for c in cands:
+        try:
+            return _zone(c)
+        except Exception:
+            continue
+    return datetime.now().astimezone().tzinfo  # fixed offset: no DST, last resort
+
+
+def get_tz() -> tzinfo:
+    """The one zone every bucket and date bound uses: env > config.json > system."""
+    from billing import load_config
+    name = os.environ.get("CLAUDE_USAGE_TZ") or load_config().get("timezone")
+    if name:
+        try:
+            return _zone(str(name))
+        except Exception:
+            pass
+    return _system_tz()
+
+
+def today_bounds(tz: tzinfo | None = None) -> tuple[str, str]:
+    """This local day as UTC ISO bounds."""
+    tz = tz or get_tz()
+    day = datetime.now(tz).date()
+    return tuple(datetime.combine(d, time.min, tzinfo=tz).astimezone(timezone.utc).isoformat()
+                 for d in (day, day + timedelta(days=1)))
 
 
 # ------------------------------------------------------------------ helpers
@@ -82,8 +133,7 @@ def resolve_window(window: str) -> tuple[str, str, str]:
     now = datetime.now(timezone.utc)
     window = (window or "all").lower()
     if window == "today":
-        from dashboard import _resolve_window  # same configured time zone as the page
-        return _resolve_window("today", None, None)
+        return (*today_bounds(), "today")  # same configured time zone as the page
     days = WINDOWS.get(window)
     if days is None:
         return "1970-01-01T00:00:00+00:00", (now + timedelta(days=1)).isoformat(), "all"
@@ -292,6 +342,82 @@ def cmd_calls(conn, args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ status line
+# https://code.claude.com/docs/en/statusline: Claude Code sends JSON on stdin and shows what we print.
+
+def _number(v) -> float | None:
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _stdin_json() -> dict:
+    try:
+        if sys.stdin.isatty():  # run by hand: nothing is coming
+            return {}
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _today_cost(path: Path) -> float | None:
+    """Today's cost from the index, or None without a complete index to add the new data to."""
+    try:
+        import indexer
+        if not path.exists():
+            return None
+        conn = sqlite3.connect(str(path))
+        try:
+            meta = dict(conn.execute("SELECT k, v FROM meta"))
+        finally:
+            conn.close()
+        # a first pass or a schema re-read takes too long here: any report does it
+        if "last_index_at" not in meta or meta.get("backfill_version") != indexer.SCHEMA_VERSION:
+            return None
+        try:  # cached prices only: no network, and no waiting for another refresh
+            indexer.reindex(path, verbose=False, wait=0, fetch_prices=False)
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e):
+                raise
+        conn = sqlite3.connect(str(path))
+        try:
+            return conn.execute("SELECT COALESCE(SUM(cost_usd),0) FROM messages WHERE ts >= ? AND ts < ?",
+                                today_bounds()).fetchone()[0]
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+def _limit(label: str, window) -> str | None:
+    pct = _number(window.get("used_percentage")) if isinstance(window, dict) else None
+    if pct is None:
+        return None
+    text = f"{label} {pct:.0f}%"
+    at = _number(window.get("resets_at"))
+    if at is not None:
+        try:
+            when = datetime.fromtimestamp(at, get_tz())
+            day = "" if when.date() == datetime.now(when.tzinfo).date() else f"{when:%a} "
+            text += f" (resets {day}{when:%H:%M})"
+        except (OverflowError, ValueError, OSError):
+            pass
+    return text
+
+
+def cmd_statusline(args) -> int:
+    """One line, each part only if its data is there. Never fails: Claude Code would show nothing."""
+    data = _stdin_json()
+    cost, limits = (v if isinstance(v, dict) else {} for v in (data.get("cost"), data.get("rate_limits")))
+    today = _today_cost(db_path(args.db))
+    session = _number(cost.get("total_cost_usd"))
+    parts = [f"today {fmt_money(today)}" if today is not None else None,
+             f"session {fmt_money(session)}" if session is not None else None,
+             _limit("5h", limits.get("five_hour")),
+             _limit("week", limits.get("seven_day"))]
+    print(" | ".join(p for p in parts if p))
+    return 0
+
+
 def cmd_refresh(args) -> int:
     from indexer import reindex
     path = db_path(args.db)
@@ -342,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
     calls.add_argument("-t", "--tool", default="", help="filter to one tool name")
     calls.add_argument("--errors", action="store_true", help="errored calls only")
 
+    sub.add_parser("statusline", help="one line for Claude Code's status line (reads its JSON on stdin)")
+
     ref = sub.add_parser("refresh", help="re-index ~/.claude*/projects logs")
     ref.add_argument("--all", action="store_true", help="also index tool calls + slash prompts")
     ref.add_argument("--force", action="store_true", help="re-parse every file")
@@ -360,6 +488,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_refresh(args)
     if cmd == "dash":
         return cmd_dash(args)
+    if cmd == "statusline":
+        return cmd_statusline(args)
     if args.cmd is None:  # bare `claude-usage` -> summary with defaults
         args.window, args.account, args.project = "all", "", ""
         args.json = args.csv = False

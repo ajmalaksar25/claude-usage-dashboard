@@ -49,6 +49,7 @@ from fastapi.templating import Jinja2Templates
 import billing
 import cli
 from billing import subscription_cost
+from cli import _zone, get_tz, today_bounds
 import indexer
 from indexer import discover_accounts, reindex
 import pricing
@@ -98,42 +99,6 @@ _MOD = f"""COALESCE(SUM(CASE WHEN speed='fast' THEN cost_usd ELSE 0 END),0) AS f
 
 
 # ---------- time zone ----------
-
-@lru_cache(maxsize=32)
-def _zone(name: str) -> tzinfo:
-    return ZoneInfo(name.lstrip(":"))
-
-
-@lru_cache(maxsize=1)
-def _system_tz() -> tzinfo:
-    cands = [os.environ["TZ"]] if os.environ.get("TZ") else []
-    try:
-        link = os.path.realpath("/etc/localtime")
-        if "zoneinfo/" in link:
-            cands.append(link.split("zoneinfo/", 1)[1])
-    except OSError:
-        pass
-    if os.name == "nt":
-        import tzlocal
-        cands.append(tzlocal.get_localzone_name())
-    for c in cands:
-        try:
-            return _zone(c)
-        except Exception:
-            continue
-    return datetime.now().astimezone().tzinfo  # fixed offset: no DST, last resort
-
-
-def get_tz() -> tzinfo:
-    """The one zone every bucket and date bound uses: env > config.json > system."""
-    name = os.environ.get("CLAUDE_USAGE_TZ") or billing.load_config().get("timezone")
-    if name:
-        try:
-            return _zone(str(name))
-        except Exception:
-            pass
-    return _system_tz()
-
 
 def tz_name(tz: tzinfo | None = None) -> str:
     tz = tz or get_tz()
@@ -346,10 +311,7 @@ def _resolve_window(window: str | None, frm: str | None, to: str | None,
 
     window = (window or "all").lower()
     if window == "today":
-        local_start = datetime.combine(datetime.now(tz).date(), time.min, tzinfo=tz)
-        f = local_start.astimezone(timezone.utc)
-        t = datetime.combine(local_start.date() + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
-        return f.isoformat(), t.isoformat(), "today"
+        return (*today_bounds(tz), "today")
 
     days = WINDOWS.get(window)
     if days is None:
