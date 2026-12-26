@@ -20,7 +20,6 @@ import logging
 import os
 import re
 import sqlite3
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -417,6 +416,7 @@ def parse_doc(md: str) -> dict:
 
 
 def _fetch_doc(url: str = DOC_URL, timeout: float = 15.0) -> dict:
+    import urllib.request  # slow to import, and the status line never fetches
     req = urllib.request.Request(url, headers={"User-Agent": "claude-usage-dashboard"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return parse_doc(resp.read().decode("utf-8"))
@@ -479,6 +479,7 @@ def parse_litellm_ext(data: dict) -> dict[str, Rate]:
 
 def _fetch_live(url: str = LIVE_URL, timeout: float = 15.0):
     """(claude rates, fast multipliers, non-Claude rates)."""
+    import urllib.request
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         data = json.load(resp)
     out, fast = parse_litellm(data)

@@ -52,7 +52,6 @@ import calendar
 import json
 import os
 import urllib.parse
-import urllib.request
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -412,6 +411,7 @@ def _probe_gateway(host: str) -> str:
     if host in _probe_cache:
         return _probe_cache[host]
     kind = "unknown"
+    import urllib.request
     try:
         with urllib.request.urlopen(f"http://{host}/", timeout=0.5) as r:
             body = r.read(4096).decode("utf-8", "replace").lower()

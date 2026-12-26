@@ -3,9 +3,11 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 from helpers import M, asst
@@ -100,6 +102,13 @@ class StatuslineTest(CliBase):
         self.db = self.d / "bad.db"
         self.db.write_bytes(b"not a database" * 100)
         self.assertEqual(self.line({"cost": {"total_cost_usd": 1}}), "session $1.00\n")
+
+    def test_starts_without_the_network_modules(self):
+        """They take about 0.4s to import on a slow Windows machine."""
+        code = ("import sys, cli, indexer, billing; cli.get_tz(); "
+                "sys.exit(' '.join(m for m in ('urllib.request', 'http.client', 'fastapi') if m in sys.modules) or 0)")
+        run = subprocess.run([sys.executable, "-c", code], cwd=Path(cli.__file__).parent, capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
 
     def test_run_by_hand_does_not_wait_for_input(self):
         tty = mock.Mock(**{"isatty.return_value": True, "buffer.read.side_effect": AssertionError("read")})
