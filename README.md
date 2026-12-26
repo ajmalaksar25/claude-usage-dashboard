@@ -36,7 +36,7 @@ It reads local files only. None of these tools offers an API for past usage, so:
 - **Claude Code deletes transcripts after 30 days** by default ([Cleaned up automatically](https://code.claude.com/docs/en/claude-directory#cleaned-up-automatically); also [Data retention](https://code.claude.com/docs/en/data-usage#data-retention)), so a first run sees about a month. Raise `cleanupPeriodDays` in each profile's `settings.json` (e.g. `365`) to keep more.
 - **Indexed history outlives the transcript.** Tokens and cost stay in `usage.db` after the file is deleted, so let the dashboard index at least once a month and back up `usage.db`. Details such as agent, skill and branch can't be recovered for deleted transcripts; Breakdown shows that spend as "Not attributable".
 - **Only this machine.** Claude.ai chats, Claude Code on the web and other computers never reach it.
-- **Codex CLI** keeps its sessions with no automatic cleanup, so its history usually goes back further. Cursor and Gemini transcripts carry no token usage and are not read.
+- **Codex CLI** keeps its sessions with no automatic cleanup, so its history usually goes back further. Cursor transcripts carry no token usage. Gemini CLI's session files [do record it](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/chatRecordingTypes.ts), but they are not read yet.
 - Usage a gateway didn't report is estimated and flagged; failed requests with no usage are not counted.
 
 ## Billing
@@ -53,11 +53,54 @@ python cli.py summary -w 1w        # this week
 python cli.py projects -w 1m -n 10 # top projects, last month
 python cli.py models               # tokens + cost per model
 python cli.py accounts             # per-account rollup
-python cli.py refresh --all        # re-index, incl. tool calls
+python cli.py refresh --all        # index tool calls too
 python cli.py dash --all           # launch the web dashboard
 ```
 
+Every report first indexes what is new since the last run (unchanged files are not read again), so the numbers are current without a `refresh`. Two runs at once take turns. Tool calls stay current too once you have run `refresh --all`. A database named with `--db`, such as a backup, is only read; use `refresh --db` to update one.
+
 Filters work everywhere: `-w <window> -a <account> -p <project>`. To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
+
+Every report (`summary`, `projects`, `models`, `accounts`, `tools`, `calls`) also takes `--json` or `--csv`. Data goes to stdout and messages to stderr. JSON is one object for `summary` and an array of rows for the others; costs are in US dollars; CSV is UTF-8 with a header row.
+
+```console
+$ claude-usage models --json
+[
+  {
+    "model": "claude-sonnet-5",
+    "messages": 120000,
+    "tokens": 744000000,
+    "cost_usd": 600.0
+  }
+]
+```
+
+## Claude Code status line
+
+`claude-usage statusline` prints one line for [Claude Code's status line](https://code.claude.com/docs/en/statusline):
+
+```
+today $12.40 | session $1.85 | 5h 24% (resets 18:30) | week 41% (resets Tue 09:00)
+```
+
+With the package installed (see above), add this to `~/.claude/settings.json`; from a checkout, use `python /path/to/claude-usage-dashboard/cli.py statusline` as the command.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "claude-usage statusline"
+  }
+}
+```
+
+Run `claude-usage summary` once first to build the index.
+
+- **today**: all accounts and tools since midnight in your time zone, from the index, at API list prices. The status line adds new transcript data itself, using the cached prices; it never goes to the network. Any report refreshes the prices.
+- **session**: `cost.total_cost_usd` as Claude Code reports it, so it can differ a little from the dashboard's figure for that session.
+- **5h** and **week**: `rate_limits` from Claude Code, which sends them only to Claude.ai subscribers (or behind a gateway that sets a limit), after the session's first response.
+
+A part with no data is left out. Right after an upgrade changes the database, **today** is hidden until any report has run.
 
 ## Multiple accounts
 
@@ -83,8 +126,8 @@ python ccm.py doctor                               # audit
 ## Roadmap
 
 - Per-project deep-dive view
-- Export to JSON / CSV
-- Cursor and Gemini CLI support (their transcripts carry no token usage today)
+- Gemini CLI support
+- Cursor support (its transcripts carry no token usage today)
 - Shareable summary card with PII stripped
 
 Want to rebuild it your own way? [docs/BUILD_SPEC.md](docs/BUILD_SPEC.md) describes the behaviour for Claude Code to recreate.

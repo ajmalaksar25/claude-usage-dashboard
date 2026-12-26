@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sqlite3
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -416,6 +416,7 @@ def parse_doc(md: str) -> dict:
 
 
 def _fetch_doc(url: str = DOC_URL, timeout: float = 15.0) -> dict:
+    import urllib.request  # slow to import, and the status line never fetches
     req = urllib.request.Request(url, headers={"User-Agent": "claude-usage-dashboard"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return parse_doc(resp.read().decode("utf-8"))
@@ -478,6 +479,7 @@ def parse_litellm_ext(data: dict) -> dict[str, Rate]:
 
 def _fetch_live(url: str = LIVE_URL, timeout: float = 15.0):
     """(claude rates, fast multipliers, non-Claude rates)."""
+    import urllib.request
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         data = json.load(resp)
     out, fast = parse_litellm(data)
@@ -564,9 +566,15 @@ def sync(db_path: Path, conn: sqlite3.Connection | None = None, force: bool = Fa
                                 if before_ext.get(k) != _ext_table().get(k)})
             geo_changed = before_geo != {"mult": GEO_MULT, "min": list(GEO_MIN), **_geo}
             _meta.update(fetched_at=datetime.now(timezone.utc).isoformat(), source=DOC_URL + " + " + LIVE_URL)
-            cache.write_text(json.dumps({**_meta, "prices": _live, "sources": _src, "fast": _fast,
-                                         "fast_sources": _fast_src, "geo": _geo, "ext_prices": _ext},
-                                        indent=1, sort_keys=True), encoding="utf-8")
+            tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+            try:  # swapped in whole, so another process never loads half a file
+                tmp.write_text(json.dumps({**_meta, "prices": _live, "sources": _src, "fast": _fast,
+                                           "fast_sources": _fast_src, "geo": _geo, "ext_prices": _ext},
+                                          indent=1, sort_keys=True), encoding="utf-8")
+                os.replace(tmp, cache)
+            except OSError as e:  # the fetched rates still apply to this run
+                tmp.unlink(missing_ok=True)
+                log(f"[pricing] could not save the price cache ({e})")
             if changed:
                 shown = changed if len(changed) <= 12 else changed[:12] + [f"... +{len(changed) - 12} more"]
                 log(f"[pricing] rates changed for: {', '.join(shown)}")
