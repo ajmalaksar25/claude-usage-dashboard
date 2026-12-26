@@ -14,6 +14,8 @@ cd claude-usage-dashboard
 ./start.sh        # macOS / Linux   (Windows: start.bat)
 ```
 
+The server answers only this machine: other web pages in your browser cannot read or change it (a local page served from another `localhost` port can read `/api/*`).
+
 The script creates a virtualenv, indexes your history and opens `http://127.0.0.1:8765`. Requires Python 3.10+. The first run takes about ten seconds; after that only changed files are re-read, and a background watcher keeps the page current.
 
 ## What you get
@@ -73,7 +75,7 @@ python ccm.py doctor                               # audit
 
 | | |
 | --- | --- |
-| `CLAUDE_USAGE_DB` / `--db` | database location (default `usage.db` next to the code) |
+| `CLAUDE_USAGE_DB` / `--db` | database location (default `usage.db` next to the code; `~/.claude-usage/usage.db` when installed as a package) |
 | `CLAUDE_USAGE_TZ` | time zone for day and hour buckets (or `timezone` in `config.json`) |
 | `CUD_WATCH_INTERVAL` | watcher base interval in seconds (default `120`; backs off to `CUD_WATCH_MAX_INTERVAL`, default `900`) |
 | `--no-watch` | turn the watcher off |

@@ -51,7 +51,7 @@ CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 ACCOUNTS_FILE = Path(__file__).parent / "accounts.json"
 # Canonical multi-profile layout (CLAUDE_CONFIG_DIR aliases). Higher priority wins on
 # duplicate message ids. Used when accounts.json is absent; the ~/.claude* glob is the
-# fallback for machines that use a different convention.
+# other ~/.claude* dirs with a projects/ folder are added by their own name.
 ACCOUNT_ROOTS = [
     (Path.home() / ".claude-work" / "projects", "work", 40),
     (Path.home() / ".claude-codex" / "projects", "claudex", 30),
@@ -390,7 +390,7 @@ def _discover_claude_accounts() -> list[dict]:
     """Return [{'name', 'root', 'priority'}] of Claude config dirs to index.
 
     Resolution order: accounts.json next to this file (optional "priority" per entry,
-    else list order = precedence) > ACCOUNT_ROOTS that exist > ~/.claude*/projects glob.
+    else list order = precedence) > ACCOUNT_ROOTS that exist plus every other ~/.claude*/projects.
     WHY: priority decides which copy of a duplicated message id owns the account tag.
     """
     if ACCOUNTS_FILE.exists():
@@ -409,12 +409,12 @@ def _discover_claude_accounts() -> list[dict]:
         except Exception as e:
             print(f"[indexer] ignoring bad accounts.json: {e}", file=sys.stderr)
     out = [{"name": n, "root": r, "priority": p} for r, n, p in ACCOUNT_ROOTS if r.is_dir()]
-    if out:
-        return out
-    dirs = [d for d in sorted(Path.home().glob(".claude*")) if (d / "projects").is_dir()]
-    for i, d in enumerate(dirs):
-        name = d.name[len(".claude"):].lstrip("-_.") or "default"
-        out.append({"name": name, "root": d / "projects", "priority": len(dirs) - i})
+    known = {r for r, _, _ in ACCOUNT_ROOTS}
+    # any other ~/.claude-<name> profile; a named profile outranks the plain ~/.claude history
+    for d in sorted(Path.home().glob(".claude*")):
+        if (d / "projects").is_dir() and d / "projects" not in known:
+            name = d.name[len(".claude"):].lstrip("-_.") or "default"
+            out.append({"name": name, "root": d / "projects", "priority": 15})
     return out or [{"name": "default", "root": CLAUDE_PROJECTS, "priority": 0}]
 
 
@@ -1026,17 +1026,21 @@ def _scan_claude_file(jf: Path, fallback: str, account: str, source_priority: in
                 continue
             if not isinstance(rec, dict):
                 continue
-            if do_messages:
-                row = _extract_usage_row(rec, fallback, account, source_priority)
-                if row:
-                    msg_rows.append(row)
-                _extract_side_rows(rec, fallback, side)
-            if do_extras:
-                tool_rows.extend(_extract_extras_from_assistant(rec, fallback))
-                srows, errs = _extract_extras_from_user(rec, fallback)
-                slash_rows.extend(srows)
-                if errs:
-                    err_marks.update(errs)
+            # one record of an unexpected shape must not drop every other message in the file
+            try:
+                if do_messages:
+                    row = _extract_usage_row(rec, fallback, account, source_priority)
+                    if row:
+                        msg_rows.append(row)
+                    _extract_side_rows(rec, fallback, side)
+                if do_extras:
+                    tool_rows.extend(_extract_extras_from_assistant(rec, fallback))
+                    srows, errs = _extract_extras_from_user(rec, fallback)
+                    slash_rows.extend(srows)
+                    if errs:
+                        err_marks.update(errs)
+            except (AttributeError, TypeError, ValueError) as e:
+                print(f"[indexer] skipped a malformed record in {jf}: {e}", file=sys.stderr)
     # Claude Code writes one record per content block, all with the same message id: the message's
     # content size is the sum over its distinct records (a uuid seen twice counts once).
     per_rec: dict[str, dict] = {}
