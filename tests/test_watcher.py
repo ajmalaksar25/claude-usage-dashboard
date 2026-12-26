@@ -33,6 +33,8 @@ class WatcherTest(unittest.TestCase):
         self.proj.mkdir(parents=True)
         self.session = self.proj / "session-a.jsonl"
         self.session.write_text('{"type":"assistant"}\n', encoding="utf-8")
+        # an older folder: Windows stamps times in ~15 ms steps, so a file added at once may not move its mtime
+        os.utime(self.proj, (1_000_000, 1_000_000))
         self.calls = []
         self.clock = FakeClock()
         self.addCleanup(self.tmp.cleanup)
