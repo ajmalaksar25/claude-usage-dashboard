@@ -1450,15 +1450,17 @@ def reindex(
     verbose: bool = True,
     accounts: list[dict] | None = None,
     wait: float | None = None,
-    fetch_prices: bool = True,
+    quick: bool = False,
 ) -> dict:
-    """reindex under refresh_lock: see _reindex."""
+    """reindex under refresh_lock: see _reindex.
+
+    quick (status line): cached prices only, and usage estimates are left to the next full run."""
     with refresh_lock(db_path, wait):
-        return _reindex(db_path, root, force, extras, verbose, accounts, fetch_prices)
+        return _reindex(db_path, root, force, extras, verbose, accounts, quick)
 
 
 def _reindex(db_path: Path, root: Path | None, force: bool, extras: bool, verbose: bool,
-             accounts: list[dict] | None, fetch_prices: bool) -> dict:
+             accounts: list[dict] | None, quick: bool) -> dict:
     """Walk each account root, ingest changed/new .jsonl files. Returns summary.
 
     Explicit `root` pins a single 'default' account (old behaviour); otherwise
@@ -1470,10 +1472,10 @@ def _reindex(db_path: Path, root: Path | None, force: bool, extras: bool, verbos
         )
     conn = open_db(db_path, extras=extras)
     # daily live-rate check; reprices existing rows if a rate moved (see pricing.py)
-    if fetch_prices:
-        pricing.sync(db_path, conn, force=force, log=print if verbose else (lambda *_: None))
-    else:
+    if quick:
         pricing.load(pricing.cache_path_for(db_path))
+    else:
+        pricing.sync(db_path, conn, force=force, log=print if verbose else (lambda *_: None))
     cur = conn.cursor()
     # One-time backfill per schema version (v4 modifiers, v5 attribution columns + side tables):
     # re-parse every transcript still on disk (upserts keyed on msg_id/uuid, so no duplicates).
@@ -1555,12 +1557,16 @@ def _reindex(db_path: Path, root: Path | None, force: bool, extras: bool, verbos
 
     # estimates are re-derived only when an account that has usage-less messages got new data (reprice
     # keeps est_cost_usd current on a rate change); ~0.5s per 10K messages of such an account
-    if cur.execute("SELECT 1 FROM meta WHERE k='usage_estimate'").fetchone() is None or (
-            touched_accounts and cur.execute(
-                f"SELECT 1 FROM messages WHERE account IN ({','.join('?' * len(touched_accounts))})"
-                " AND usage_reported=0 LIMIT 1", sorted(touched_accounts)).fetchone()):
+    if touched_accounts and cur.execute(
+            f"SELECT 1 FROM messages WHERE account IN ({','.join('?' * len(touched_accounts))})"
+            " AND usage_reported=0 LIMIT 1", sorted(touched_accounts)).fetchone():
+        cur.execute("INSERT INTO meta(k,v) VALUES('usage_estimate_due','1') ON CONFLICT(k) DO NOTHING")
+    if not quick and cur.execute("SELECT 1 FROM meta WHERE k='usage_estimate_due'"
+                                 " UNION ALL SELECT 1 WHERE NOT EXISTS"
+                                 " (SELECT 1 FROM meta WHERE k='usage_estimate')").fetchone():
         try:
             estimate_usage(conn)
+            cur.execute("DELETE FROM meta WHERE k='usage_estimate_due'")
         except Exception as e:  # an estimate must never break indexing
             errors += 1
             if verbose:

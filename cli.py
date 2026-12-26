@@ -374,7 +374,7 @@ def _today_cost(path: Path) -> float | None:
         if "last_index_at" not in meta or meta.get("backfill_version") != indexer.SCHEMA_VERSION:
             return None
         try:  # cached prices only: no network, and no waiting for another refresh
-            indexer.reindex(path, verbose=False, wait=0, fetch_prices=False)
+            indexer.reindex(path, verbose=False, wait=0, quick=True)
         except sqlite3.OperationalError as e:
             if "locked" not in str(e):
                 raise

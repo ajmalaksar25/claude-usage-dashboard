@@ -74,6 +74,16 @@ class StatuslineTest(CliBase):
         with mock.patch.object(indexer.pricing, "sync", side_effect=AssertionError("network")):
             self.assertEqual(self.line({}), "today $4.00\n")
 
+    def test_usage_estimates_wait_for_a_report(self):
+        """A gateway that drops usage: estimating is slow, so the next full refresh does it."""
+        self.add("b", asst(NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "s1", "m2"))  # no usage
+        with mock.patch.object(indexer, "estimate_usage", side_effect=AssertionError("estimated")):
+            self.assertEqual(self.line({}), "today $2.00\n")
+        with mock.patch.object(indexer, "estimate_usage", wraps=indexer.estimate_usage) as est:
+            self.run_cli("summary")
+            self.run_cli("summary")
+        self.assertEqual(est.call_count, 1)
+
     def test_does_not_wait_for_another_refresh(self):
         self.add("b", asst(NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "s2", "m2", inp=M))
         with indexer.refresh_lock(self.db):
