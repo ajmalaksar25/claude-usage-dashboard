@@ -14,6 +14,7 @@ logs (unchanged files are not read again).
     claude-usage refresh --all        re-index logs incl. tool calls
     claude-usage dash                 launch the web dashboard (auto-refreshing)
 
+Every report takes --json or --csv for scripts.
 Filters compose: `claude-usage tools -w 1m -a work -p myproject`.
 DB resolution (CLI and dashboard): --db flag > CLAUDE_USAGE_DB env > usage.db next to this file
 > ~/.claude-usage/usage.db (used when installed as a package).
@@ -21,6 +22,8 @@ DB resolution (CLI and dashboard): --db flag > CLAUDE_USAGE_DB env > usage.db ne
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import os
 import sqlite3
 import sys
@@ -145,74 +148,101 @@ def has_extras(conn) -> bool:
     return r is not None
 
 
+def query(conn, sql: str, params=()) -> tuple[list[str], list[dict]]:
+    """(column names, rows as dicts): the SQL aliases are the --json keys and --csv header."""
+    cur = conn.execute(sql, params)
+    return [d[0] for d in cur.description], [dict(r) for r in cur.fetchall()]
+
+
+def emit(args, fields: list[str], data: list[dict] | dict, show) -> None:
+    """Output of every report: --json, --csv (header row first) or the terminal view `show`."""
+    if args.json:
+        print(json.dumps(data, indent=2))  # ASCII, so safe on any console
+    elif args.csv:
+        w = csv.DictWriter(sys.stdout, fields, lineterminator="\n")  # the text stream adds \r on Windows
+        w.writeheader()
+        w.writerows(data if isinstance(data, list) else [data])
+    else:
+        show()
+
+
+def show_table(args, title: str, headers: list[str], rows: list[list[str]], right: set[int] = frozenset()) -> None:
+    print(f"\n  {title}  ({scope_line(args)})\n")
+    table(headers, rows, right)
+    print()
+
+
 # ------------------------------------------------------------------ commands
 
 def cmd_summary(conn, args) -> int:
     frag, p = filters(args)
-    r = conn.execute(f"""
-        SELECT COUNT(*) AS msgs, COUNT(DISTINCT session_id) AS sessions,
-               COUNT(DISTINCT project) AS projects,
+    _, (r,) = query(conn, f"""
+        SELECT ROUND(COALESCE(SUM(cost_usd),0), 6) AS cost_usd,
                COALESCE(SUM({TOKEN_SUM}),0) AS tokens,
-               COALESCE(SUM(input_tokens),0) AS inp,
-               COALESCE(SUM(output_tokens),0) AS out,
-               COALESCE(SUM(cost_usd),0) AS cost
-        FROM messages WHERE {frag}""", p).fetchone()
-    print(f"\n  Claude usage  ({scope_line(args)})\n")
-    print(f"  Would have cost   {fmt_money(r['cost'])}  at standard API rates")
-    print(f"  Total tokens      {fmt_compact(r['tokens'])}   (in {fmt_compact(r['inp'])} / out {fmt_compact(r['out'])})")
-    print(f"  Messages          {r['msgs']:,}")
-    print(f"  Sessions          {r['sessions']:,}  across {r['projects']:,} projects")
+               COALESCE(SUM(input_tokens),0) AS input_tokens,
+               COALESCE(SUM(output_tokens),0) AS output_tokens,
+               COUNT(*) AS messages, COUNT(DISTINCT session_id) AS sessions,
+               COUNT(DISTINCT project) AS projects
+        FROM messages WHERE {frag}""", p)
+    r.update(tool_calls=None, tool_errors=None)  # null until tool calls are indexed
     if has_extras(conn):
-        t = conn.execute(f"SELECT COUNT(*) AS n, SUM(is_error) AS errs FROM tool_calls WHERE {frag}", p).fetchone()
-        print(f"  Tool calls        {t['n']:,}  ({t['errs'] or 0:,} errors)")
-    print()
+        r["tool_calls"], r["tool_errors"] = conn.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(is_error),0) FROM tool_calls WHERE {frag}", p).fetchone()
+
+    def show():
+        print(f"\n  Claude usage  ({scope_line(args)})\n")
+        print(f"  Would have cost   {fmt_money(r['cost_usd'])}  at standard API rates")
+        print(f"  Total tokens      {fmt_compact(r['tokens'])}   "
+              f"(in {fmt_compact(r['input_tokens'])} / out {fmt_compact(r['output_tokens'])})")
+        print(f"  Messages          {r['messages']:,}")
+        print(f"  Sessions          {r['sessions']:,}  across {r['projects']:,} projects")
+        if r["tool_calls"] is not None:
+            print(f"  Tool calls        {r['tool_calls']:,}  ({r['tool_errors']:,} errors)")
+        print()
+
+    emit(args, list(r), r, show)
     return 0
 
 
 def cmd_projects(conn, args) -> int:
     frag, p = filters(args)
-    rows = conn.execute(f"""
-        SELECT project, COUNT(*) AS msgs, COUNT(DISTINCT session_id) AS sessions,
-               COALESCE(SUM({TOKEN_SUM}),0) AS tokens, COALESCE(SUM(cost_usd),0) AS cost
+    fields, rows = query(conn, f"""
+        SELECT project, COUNT(*) AS messages, COUNT(DISTINCT session_id) AS sessions,
+               COALESCE(SUM({TOKEN_SUM}),0) AS tokens, ROUND(COALESCE(SUM(cost_usd),0), 6) AS cost_usd
         FROM messages WHERE {frag}
-        GROUP BY project ORDER BY tokens DESC LIMIT ?""", (*p, args.limit)).fetchall()
-    print(f"\n  Top projects  ({scope_line(args)})\n")
-    table(["project", "msgs", "sessions", "tokens", "cost"],
-          [[r["project"] or "-", f"{r['msgs']:,}", f"{r['sessions']:,}",
-            fmt_compact(r["tokens"]), fmt_money(r["cost"])] for r in rows],
-          right={1, 2, 3, 4})
-    print()
+        GROUP BY project ORDER BY tokens DESC LIMIT ?""", (*p, args.limit))
+    emit(args, fields, rows, lambda: show_table(
+        args, "Top projects", ["project", "msgs", "sessions", "tokens", "cost"],
+        [[r["project"] or "-", f"{r['messages']:,}", f"{r['sessions']:,}",
+          fmt_compact(r["tokens"]), fmt_money(r["cost_usd"])] for r in rows], right={1, 2, 3, 4}))
     return 0
 
 
 def cmd_models(conn, args) -> int:
     frag, p = filters(args)
-    rows = conn.execute(f"""
-        SELECT model, COUNT(*) AS msgs,
-               COALESCE(SUM({TOKEN_SUM}),0) AS tokens, COALESCE(SUM(cost_usd),0) AS cost
+    fields, rows = query(conn, f"""
+        SELECT model, COUNT(*) AS messages,
+               COALESCE(SUM({TOKEN_SUM}),0) AS tokens, ROUND(COALESCE(SUM(cost_usd),0), 6) AS cost_usd
         FROM messages WHERE {frag}
-        GROUP BY model ORDER BY tokens DESC""", p).fetchall()
-    print(f"\n  By model  ({scope_line(args)})\n")
-    table(["model", "msgs", "tokens", "cost"],
-          [[r["model"], f"{r['msgs']:,}", fmt_compact(r["tokens"]), fmt_money(r["cost"])]
-           for r in rows], right={1, 2, 3})
-    print()
+        GROUP BY model ORDER BY tokens DESC""", p)
+    emit(args, fields, rows, lambda: show_table(
+        args, "By model", ["model", "msgs", "tokens", "cost"],
+        [[r["model"], f"{r['messages']:,}", fmt_compact(r["tokens"]), fmt_money(r["cost_usd"])]
+         for r in rows], right={1, 2, 3}))
     return 0
 
 
 def cmd_accounts(conn, args) -> int:
     frag, p = filters(args)
-    rows = conn.execute(f"""
-        SELECT account, COUNT(*) AS msgs, COUNT(DISTINCT project) AS projects,
-               COALESCE(SUM({TOKEN_SUM}),0) AS tokens, COALESCE(SUM(cost_usd),0) AS cost
+    fields, rows = query(conn, f"""
+        SELECT account, COUNT(*) AS messages, COUNT(DISTINCT project) AS projects,
+               COALESCE(SUM({TOKEN_SUM}),0) AS tokens, ROUND(COALESCE(SUM(cost_usd),0), 6) AS cost_usd
         FROM messages WHERE {frag}
-        GROUP BY account ORDER BY tokens DESC""", p).fetchall()
-    print(f"\n  By account  ({scope_line(args)})\n")
-    table(["account", "msgs", "projects", "tokens", "would-have-cost"],
-          [[r["account"], f"{r['msgs']:,}", f"{r['projects']:,}",
-            fmt_compact(r["tokens"]), fmt_money(r["cost"])] for r in rows],
-          right={1, 2, 3, 4})
-    print()
+        GROUP BY account ORDER BY tokens DESC""", p)
+    emit(args, fields, rows, lambda: show_table(
+        args, "By account", ["account", "msgs", "projects", "tokens", "would-have-cost"],
+        [[r["account"], f"{r['messages']:,}", f"{r['projects']:,}",
+          fmt_compact(r["tokens"]), fmt_money(r["cost_usd"])] for r in rows], right={1, 2, 3, 4}))
     return 0
 
 
@@ -220,15 +250,13 @@ def cmd_tools(conn, args) -> int:
     if not has_extras(conn):
         sys.exit("tool calls are not indexed - run `claude-usage refresh --all` first")
     frag, p = filters(args)
-    rows = conn.execute(f"""
-        SELECT tool_name, COUNT(*) AS uses, SUM(is_error) AS errors
+    fields, rows = query(conn, f"""
+        SELECT tool_name AS tool, COUNT(*) AS uses, COALESCE(SUM(is_error),0) AS errors
         FROM tool_calls WHERE {frag}
-        GROUP BY tool_name ORDER BY uses DESC LIMIT ?""", (*p, args.limit)).fetchall()
-    print(f"\n  Tool usage  ({scope_line(args)})\n")
-    table(["tool", "uses", "errors"],
-          [[r["tool_name"], f"{r['uses']:,}", f"{r['errors'] or 0:,}"] for r in rows],
-          right={1, 2})
-    print()
+        GROUP BY tool_name ORDER BY uses DESC LIMIT ?""", (*p, args.limit))
+    emit(args, fields, rows, lambda: show_table(
+        args, "Tool usage", ["tool", "uses", "errors"],
+        [[r["tool"], f"{r['uses']:,}", f"{r['errors']:,}"] for r in rows], right={1, 2}))
     return 0
 
 
@@ -241,21 +269,26 @@ def cmd_calls(conn, args) -> int:
         p.append(args.tool)
     if args.errors:
         frag += " AND is_error = 1"
-    rows = conn.execute(f"""
+    _, found = query(conn, f"""
         SELECT ts, tool_name, project, target_path, command_verb, skill,
                subagent_type, mcp_server, is_error
         FROM tool_calls WHERE {frag}
-        ORDER BY ts DESC LIMIT ?""", (*p, args.limit)).fetchall()
+        ORDER BY ts DESC LIMIT ?""", (*p, args.limit))
+
     def detail(r):
-        d = (r["command_verb"] if r["tool_name"] == "Bash" and r["command_verb"] else None) \
+        return (r["command_verb"] if r["tool_name"] == "Bash" and r["command_verb"] else None) \
             or (("/" + r["skill"]) if r["skill"] else None) \
             or r["subagent_type"] or r["target_path"] or r["mcp_server"] or ""
+
+    def short(d):
         return d if len(d) <= 60 else "..." + d[-57:]
-    print(f"\n  Latest tool calls  ({scope_line(args)})\n")
-    table(["time", "tool", "detail", "project", ""],
-          [[r["ts"][:19].replace("T", " "), r["tool_name"], detail(r),
-            r["project"] or "-", "ERR" if r["is_error"] else ""] for r in rows])
-    print()
+
+    rows = [{"ts": r["ts"], "tool": r["tool_name"], "detail": detail(r), "project": r["project"],
+             "is_error": r["is_error"]} for r in found]
+    emit(args, ["ts", "tool", "detail", "project", "is_error"], rows, lambda: show_table(
+        args, "Latest tool calls", ["time", "tool", "detail", "project", ""],
+        [[r["ts"][:19].replace("T", " "), r["tool"], short(r["detail"]),
+          r["project"] or "-", "ERR" if r["is_error"] else ""] for r in rows]))
     return 0
 
 
@@ -295,6 +328,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("-p", "--project", default="", help="filter to one project")
         if limit:
             sp.add_argument("-n", "--limit", type=int, default=limit)
+        out = sp.add_mutually_exclusive_group()
+        out.add_argument("--json", action="store_true", help="JSON on stdout")
+        out.add_argument("--csv", action="store_true", help="CSV on stdout, header row first")
 
     common(sub.add_parser("summary", help="headline numbers (default command)"))
     common(sub.add_parser("projects", help="top projects"), limit=15)
@@ -326,6 +362,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dash(args)
     if args.cmd is None:  # bare `claude-usage` -> summary with defaults
         args.window, args.account, args.project = "all", "", ""
+        args.json = args.csv = False
+    if args.csv and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # a file of data, not console text
 
     path = db_path(args.db)
     refresh_for_report(path)

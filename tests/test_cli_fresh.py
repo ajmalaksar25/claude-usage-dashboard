@@ -2,6 +2,7 @@
 
 Everything runs in a temp dir: transcripts, DB and HOME. No network, no real ~/.claude*."""
 import contextlib
+import csv
 import io
 import json
 import os
@@ -104,6 +105,56 @@ class FreshTest(CliBase):
         with mock.patch.object(indexer, "_process_file", stop_on_second), self.assertRaises(KeyboardInterrupt):
             index(self.db, indexer.discover_accounts())
         self.assertEqual(index(self.db, indexer.discover_accounts())["files_changed"], 1)
+
+
+class MachineOutputTest(CliBase):
+    def setUp(self):
+        super().setUp()
+        r = asst("2026-10-01T10:00:00.000Z", "s1", "m1", inp=M, out=10, cwd="/work/\u65e5\u672c, inc")
+        r["message"]["content"] = [{"type": "tool_use", "id": "t1", "name": "Read",
+                                    "input": {"file_path": "/very/long/" + "x" * 80}}]
+        self.add("a", r)
+        self.run_cli("refresh", "--all")
+
+    KEYS = {
+        "summary": ["cost_usd", "tokens", "input_tokens", "output_tokens", "messages", "sessions", "projects",
+                    "tool_calls", "tool_errors"],
+        "projects": ["project", "messages", "sessions", "tokens", "cost_usd"],
+        "models": ["model", "messages", "tokens", "cost_usd"],
+        "accounts": ["account", "messages", "projects", "tokens", "cost_usd"],
+        "tools": ["tool", "uses", "errors"],
+        "calls": ["ts", "tool", "detail", "project", "is_error"],
+    }
+
+    def test_json_and_csv_of_every_report(self):
+        for cmd, keys in self.KEYS.items():
+            with self.subTest(cmd):
+                code, out, err = self.run_cli(cmd, "--json")
+                data = json.loads(out)
+                row = data if cmd == "summary" else data[0]
+                self.assertEqual((code, err, list(row)), (0, "", keys))
+                code, out, err = self.run_cli(cmd, "--csv")
+                rows = list(csv.reader(io.StringIO(out)))
+                self.assertEqual((code, err, rows[0], len(rows)), (0, "", keys, 2))
+                self.assertEqual(rows[1], ["" if v is None else str(v) for v in row.values()])
+
+    def test_numbers_are_numbers_and_text_is_whole(self):
+        s = json.loads(self.run_cli("summary", "--json")[1])
+        self.assertEqual((s["messages"], s["tokens"], s["tool_calls"], s["tool_errors"]), (1, M + 10, 1, 0))
+        self.assertIsInstance(s["cost_usd"], float)
+        self.assertEqual(json.loads(self.run_cli("projects", "--json")[1])[0]["project"], "\u65e5\u672c, inc")
+        self.assertEqual(len(json.loads(self.run_cli("calls", "--json")[1])[0]["detail"]), 91)  # not truncated
+
+    def test_nothing_in_the_window(self):
+        self.assertEqual(self.run_cli("models", "--json", "-w", "today")[1].strip(), "[]")
+        self.assertEqual(self.run_cli("models", "--csv", "-w", "today")[1], "model,messages,tokens,cost_usd\n")
+
+    def test_csv_is_utf8_on_a_cp1252_console(self):
+        raw = io.BytesIO()
+        with mock.patch.object(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", newline="\n")):
+            cli.main(["--db", str(self.db), "projects", "--csv"])
+            sys.stdout.flush()
+            self.assertIn("\u65e5\u672c, inc", raw.getvalue().decode("utf-8"))
 
 
 class ConcurrentTest(unittest.TestCase):

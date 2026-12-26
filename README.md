@@ -59,7 +59,21 @@ python cli.py dash --all           # launch the web dashboard
 
 Every report first indexes what is new since the last run (unchanged files are not read again), so the numbers are current without a `refresh`. Two runs at once take turns. Tool calls stay current too once you have run `refresh --all`.
 
-Filters work everywhere: `-w <window> -a <account> -p <project>`. To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
+Filters work everywhere: `-w <window> -a <account> -p <project>`.
+
+Every report (`summary`, `projects`, `models`, `accounts`, `tools`, `calls`) also takes `--json` or `--csv`. Data goes to stdout and messages to stderr. JSON is one object for `summary` and an array of rows for the others; costs are in US dollars; CSV is UTF-8 with a header row.
+
+```console
+$ claude-usage models --json
+[
+  {
+    "model": "claude-sonnet-5",
+    "messages": 120000,
+    "tokens": 744000000,
+    "cost_usd": 600.0
+  }
+]
+``` To install it as commands: `pipx install git+https://github.com/ajmalaksar25/claude-usage-dashboard.git`, then `claude-usage` and `ccm`.
 
 ## Multiple accounts
 
@@ -85,7 +99,6 @@ python ccm.py doctor                               # audit
 ## Roadmap
 
 - Per-project deep-dive view
-- Export to JSON / CSV
 - Cursor and Gemini CLI support (their transcripts carry no token usage today)
 - Shareable summary card with PII stripped
 
