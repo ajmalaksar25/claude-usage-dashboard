@@ -23,8 +23,8 @@ other agents are ingested into the same messages table:
              OpenAI semantics: input_tokens INCLUDES cached_input_tokens; output INCLUDES reasoning.
   pi         ~/.pi/agent/sessions/<cwd>/<ts>_<id>.jsonl ($PI_CODING_AGENT_DIR): per-message usage
              {input (uncached), output, cacheRead, cacheWrite}; deduped by responseId.
-Cursor (~/.cursor agent-transcripts) and Gemini/Antigravity transcripts carry no token usage, so
-they are not ingested.
+Cursor (~/.cursor agent-transcripts) and Antigravity transcripts carry no token usage, so they are
+not ingested. Gemini CLI session files do record tokens but are not read yet.
 
 v8: every row carries the response's stop_reason and an outcome (ok | aborted | error) where the
 source records one (Pi: stopReason "aborted"/"error"). A failed request that reported no usage is

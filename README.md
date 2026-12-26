@@ -36,7 +36,7 @@ It reads local files only. None of these tools offers an API for past usage, so:
 - **Claude Code deletes transcripts after 30 days** by default ([Cleaned up automatically](https://code.claude.com/docs/en/claude-directory#cleaned-up-automatically); also [Data retention](https://code.claude.com/docs/en/data-usage#data-retention)), so a first run sees about a month. Raise `cleanupPeriodDays` in each profile's `settings.json` (e.g. `365`) to keep more.
 - **Indexed history outlives the transcript.** Tokens and cost stay in `usage.db` after the file is deleted, so let the dashboard index at least once a month and back up `usage.db`. Details such as agent, skill and branch can't be recovered for deleted transcripts; Breakdown shows that spend as "Not attributable".
 - **Only this machine.** Claude.ai chats, Claude Code on the web and other computers never reach it.
-- **Codex CLI** keeps its sessions with no automatic cleanup, so its history usually goes back further. Cursor and Gemini transcripts carry no token usage and are not read.
+- **Codex CLI** keeps its sessions with no automatic cleanup, so its history usually goes back further. Cursor transcripts carry no token usage. Gemini CLI's session files [do record it](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/chatRecordingTypes.ts), but they are not read yet.
 - Usage a gateway didn't report is estimated and flagged; failed requests with no usage are not counted.
 
 ## Billing
@@ -126,7 +126,8 @@ python ccm.py doctor                               # audit
 ## Roadmap
 
 - Per-project deep-dive view
-- Cursor and Gemini CLI support (their transcripts carry no token usage today)
+- Gemini CLI support
+- Cursor support (its transcripts carry no token usage today)
 - Shareable summary card with PII stripped
 
 Want to rebuild it your own way? [docs/BUILD_SPEC.md](docs/BUILD_SPEC.md) describes the behaviour for Claude Code to recreate.
