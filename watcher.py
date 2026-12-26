@@ -130,7 +130,8 @@ class Watcher:
                     for e in it:
                         try:
                             if e.is_dir():
-                                dirs[e.path] = e.stat().st_mtime_ns
+                                # not e.stat(): on Windows that is the parent's cached, stale mtime
+                                dirs[e.path] = os.stat(e.path).st_mtime_ns
                         except OSError:
                             continue
             except OSError:

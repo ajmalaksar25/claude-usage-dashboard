@@ -391,6 +391,11 @@ class ProfilesApiTest(V7Base):
                 os.symlink(self.home / ".claude" / d, self.home / prof / d)
         (self.home / ".zshrc").write_text("alias claude-work='CLAUDE_CONFIG_DIR=$HOME/.claude-work claude'\n"
                                           "alias claudex='CLAUDE_CONFIG_DIR=$HOME/.claude-codex claude'\n")
+        if os.name == "nt":  # aliases are read from the PowerShell profile there
+            ps = self.home / "Documents" / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
+            ps.parent.mkdir(parents=True)
+            ps.write_text("".join(f'function {n} {{ $env:CLAUDE_CONFIG_DIR="$HOME\\{d}"; claude @args }}\n'
+                                  for n, d in (("claude-work", ".claude-work"), ("claudex", ".claude-codex"))))
         self.accounts += [
             {"name": "work", "root": self.home / ".claude-work" / "projects", "priority": 40},
             {"name": "claudex", "root": self.home / ".claude-codex" / "projects", "priority": 30},
@@ -408,8 +413,8 @@ class ProfilesApiTest(V7Base):
     def test_layout_accounts_and_aliases(self):
         out = dashboard.api_profiles()
         prof = {p["name"]: p for p in out["profiles"]}
-        self.assertEqual((out["platform"] in ("darwin", "linux", "windows"), out["shell"]), (True, "zsh"))
-        self.assertTrue(out["shared_sources"]["skills"].endswith("/.claude/skills"))
+        self.assertEqual((out["platform"] in ("darwin", "linux", "windows"), out["shell"]), (True, "powershell" if os.name == "nt" else "zsh"))
+        self.assertTrue(Path(out["shared_sources"]["skills"]).as_posix().endswith("/.claude/skills"))
         self.assertEqual(prof["default"]["shared"]["skills"], "source")
         self.assertEqual(prof["codex"]["shared"]["skills"], "linked")
         self.assertEqual(prof["work"]["shared"]["commands"], "missing")
@@ -423,9 +428,10 @@ class ProfilesApiTest(V7Base):
         self.assertEqual((prof["codex"]["alias_installed"], prof["codex"]["alias_installed_name"]), (True, "claudex"))
         self.assertFalse(prof["personal"]["alias_installed"])
         al = prof["work"]["alias"]
-        self.assertEqual(al["primary"]["shell"], "zsh")
-        self.assertEqual(set(al["other"]), {"bash", "fish", "powershell"})
-        self.assertTrue(al["primary"]["rc_file"].endswith(".zshrc"))
+        native, rc = ("powershell", ".ps1") if os.name == "nt" else ("zsh", ".zshrc")
+        self.assertEqual(al["primary"]["shell"], native)
+        self.assertEqual(set(al["other"]), {"zsh", "bash", "fish", "powershell"} - {native})
+        self.assertTrue(al["primary"]["rc_file"].endswith(rc))
 
 
 class FrontendContractTest(V7Base):

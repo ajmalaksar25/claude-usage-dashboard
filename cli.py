@@ -15,7 +15,7 @@ your ~/.claude*/projects logs first.
     claude-usage dash                 launch the web dashboard (auto-refreshing)
 
 Filters compose: `claude-usage tools -w 1m -a work -p myproject`.
-DB resolution: --db flag > CLAUDE_USAGE_DB env > usage.db next to this file
+DB resolution (CLI and dashboard): --db flag > CLAUDE_USAGE_DB env > usage.db next to this file
 > ~/.claude-usage/usage.db (used when installed as a package).
 """
 from __future__ import annotations
@@ -41,7 +41,9 @@ def db_path(cli_arg: str | None) -> Path:
     if env:
         return Path(env).expanduser()
     local = Path(__file__).resolve().parent / "usage.db"
-    if local.exists() or os.access(local.parent, os.W_OK):
+    # an installed copy is wiped on upgrade/reinstall, and indexed history must survive that
+    installed = bool({"site-packages", "dist-packages"} & set(local.parts))
+    if local.exists() or (not installed and os.access(local.parent, os.W_OK)):
         return local
     return Path.home() / ".claude-usage" / "usage.db"
 
@@ -59,10 +61,8 @@ def resolve_window(window: str) -> tuple[str, str, str]:
     now = datetime.now(timezone.utc)
     window = (window or "all").lower()
     if window == "today":
-        local = datetime.now().astimezone()
-        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-        return (start.astimezone(timezone.utc).isoformat(),
-                (start + timedelta(days=1)).astimezone(timezone.utc).isoformat(), "today")
+        from dashboard import _resolve_window  # same configured time zone as the page
+        return _resolve_window("today", None, None)
     days = WINDOWS.get(window)
     if days is None:
         return "1970-01-01T00:00:00+00:00", (now + timedelta(days=1)).isoformat(), "all"
@@ -297,6 +297,9 @@ def main(argv: list[str] | None = None) -> int:
     dash.add_argument("--no-watch", action="store_true",
                       help="do not auto-reindex when new activity appears")
 
+    # a redirected Windows console is cp1252: print "?" rather than crash on a project name
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     args = ap.parse_args(argv)
     cmd = args.cmd or "summary"
     if cmd == "refresh":

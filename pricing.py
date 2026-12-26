@@ -493,7 +493,7 @@ def cache_path_for(db_path: Path) -> Path:
 def load(cache: Path) -> None:
     global _live, _src, _fast, _fast_src, _geo, _meta, _ext
     try:
-        d = json.loads(cache.read_text())
+        d = json.loads(cache.read_text(encoding="utf-8"))
         _ext = {k: tuple(v) for k, v in (d.get("ext_prices") or {}).items()}
         _live = {k: tuple(v) for k, v in d["prices"].items()}
         _src = {k: d.get("sources", {}).get(k, "litellm") for k in _live}
@@ -566,7 +566,7 @@ def sync(db_path: Path, conn: sqlite3.Connection | None = None, force: bool = Fa
             _meta.update(fetched_at=datetime.now(timezone.utc).isoformat(), source=DOC_URL + " + " + LIVE_URL)
             cache.write_text(json.dumps({**_meta, "prices": _live, "sources": _src, "fast": _fast,
                                          "fast_sources": _fast_src, "geo": _geo, "ext_prices": _ext},
-                                        indent=1, sort_keys=True))
+                                        indent=1, sort_keys=True), encoding="utf-8")
             if changed:
                 shown = changed if len(changed) <= 12 else changed[:12] + [f"... +{len(changed) - 12} more"]
                 log(f"[pricing] rates changed for: {', '.join(shown)}")

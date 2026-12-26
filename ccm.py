@@ -156,7 +156,7 @@ def discover_profiles() -> list[tuple[str, Path]]:
     if default.is_dir():
         profiles.append(("default", default))
     for p in sorted(home.glob(".claude-*")):
-        if p.name == SHARED_NAME or not p.is_dir():
+        if p.name in (SHARED_NAME, ".claude-usage") or not p.is_dir():  # .claude-usage: our database
             continue
         profiles.append((p.name[len(".claude-"):], p))
     return profiles

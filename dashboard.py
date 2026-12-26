@@ -41,11 +41,13 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import billing
+import cli
 from billing import subscription_cost
 import indexer
 from indexer import discover_accounts, reindex
@@ -55,7 +57,7 @@ import gmail_scraper
 import watcher as watcher_mod
 
 ROOT = Path(__file__).parent
-DB_PATH = Path(os.environ.get("CLAUDE_USAGE_DB", ROOT / "usage.db")).expanduser()
+DB_PATH = cli.db_path(None)
 HOST = "127.0.0.1"
 PORT = 8765
 
@@ -111,6 +113,9 @@ def _system_tz() -> tzinfo:
             cands.append(link.split("zoneinfo/", 1)[1])
     except OSError:
         pass
+    if os.name == "nt":
+        import tzlocal
+        cands.append(tzlocal.get_localzone_name())
     for c in cands:
         try:
             return _zone(c)
@@ -1908,8 +1913,22 @@ def q_extras_overview(frm: str, to: str, acct: str = "", proj: str = "") -> dict
 # ---------- app ----------
 
 app = FastAPI(title="Claude Usage Dashboard")
-# WHY: local decks (file:// or another localhost port) read /api/* live; the server binds 127.0.0.1 only.
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
+# Binding 127.0.0.1 is not enough: any web page open in the browser can send requests here.
+_LOCAL_ORIGIN = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"
+
+
+@app.middleware("http")
+async def _no_cross_site_writes(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and not re.fullmatch(_LOCAL_ORIGIN, origin):
+        return JSONResponse({"ok": False, "error": "forbidden", "detail": "local requests only"}, status_code=403)
+    return await call_next(request)
+
+
+# local decks on another localhost port may read /api/*; other sites may not
+app.add_middleware(CORSMiddleware, allow_origin_regex=_LOCAL_ORIGIN, allow_methods=["GET"])
+# a foreign Host header is DNS rebinding: a remote name pointed at 127.0.0.1
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
 

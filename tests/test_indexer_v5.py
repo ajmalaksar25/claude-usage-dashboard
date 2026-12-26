@@ -13,13 +13,11 @@ class IndexerV5Test(unittest.TestCase):
     def setUp(self):
         reset_pricing()
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)  # runs after conn()'s close (LIFO); Windows needs that order
         self.d = Path(self.tmp.name)
         self.root = self.d / "projects"
         self.db = self.d / "usage.db"
         self.acct = [{"name": "personal", "root": self.root, "priority": 20}]
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def conn(self):
         c = sqlite3.connect(self.db)
